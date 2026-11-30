@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><title>Reise-Bucketlist</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Bucketlist">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+:root{--bg:#f6f4ef;--card:#fff;--tx:#1d2a2e;--mu:#6b7a7e;--ac:#0f766e;--bd:#dcd8cf;--pin:#e11d48}
+@media (prefers-color-scheme:dark){:root{--bg:#14191b;--card:#1d2528;--tx:#e8eeee;--mu:#93a3a7;--ac:#2dd4bf;--bd:#33403f;--pin:#fb7185}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.4 system-ui,-apple-system,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:1000px;margin:0 auto;padding:12px;display:grid;gap:12px}
+@media(min-width:800px){main{grid-template-columns:1.4fr 1fr}.full{grid-column:1/-1}}
+h1{margin:0;font-size:1.4rem}.sub,.hint{color:var(--mu);font-size:.85rem}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:12px}
+#map{height:55vh;min-height:320px;border-radius:10px;z-index:0}
+input,textarea,button,select{font:inherit;font-size:16px;color:var(--tx);background:var(--bg);border:1px solid var(--bd);border-radius:10px;padding:10px;width:100%;min-width:0}
+textarea{min-height:80px}button{cursor:pointer;width:auto;background:var(--ac);color:#fff;border:0;font-weight:600}button.ghost{background:none;color:var(--mu);border:1px solid var(--bd)}
+.row{display:flex;gap:8px;margin-top:8px}.row>*{flex:1}
+.item{display:flex;gap:10px;align-items:center;padding:10px;border:1px solid var(--bd);border-radius:10px;margin-top:8px;cursor:pointer}
+.item.sel{border-color:var(--ac)}.item b{display:block}.item.done b{text-decoration:line-through;color:var(--mu)}.item input{width:auto}.grow{flex:1}
+.imgs{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.imgs img{width:92px;height:92px;object-fit:cover;border-radius:8px}
+.sum{display:flex;justify-content:space-between;align-items:center;gap:8px}.sum select{width:auto}
+#res div{padding:10px;border-bottom:1px solid var(--bd);cursor:pointer;font-size:.9rem}
+</style></head><body><main>
+<header class="full"><h1>🧳 Meine Reise-Bucketlist</h1></header>
+<section class="card"><div class="row" style="margin:0 0 8px"><input id="q" placeholder="Ort suchen, z. B. Kyoto" enterkeyhint="search"><button id="go" style="flex:0">Suchen</button></div><div id="res"></div><div id="map"></div>
+<p class="hint">Karte antippen oder Suchergebnis wählen, um einen Ort zu setzen.</p></section>
+<section class="card"><b>Neues Ziel</b>
+<div class="row"><input id="t" placeholder="Ziel"></div>
+<div class="row"><input id="c" placeholder="Land"><select id="cat"></select></div>
+<div class="row"><input id="b" placeholder="Budget in €" inputmode="numeric"><select id="m"></select></div>
+<div class="row"><button id="add">Hinzufügen</button></div></section>
+<section class="card full"><div class="sum"><b id="sum"></b><select id="flt"></select></div><div id="list"></div><div id="detail"></div>
+<hr style="border:0;border-top:1px solid var(--bd);margin:14px 0"><b>Backup</b>
+<div class="row"><button class="ghost" id="exp">Exportieren</button><button class="ghost" id="imp">Importieren</button><input type="file" id="impf" accept=".json,application/json" hidden></div>
+<p class="hint">Der Export speichert alle Ziele samt Notizen und Fotos als Datei. Beim Import werden die Ziele zu den vorhandenen hinzugefügt.</p></section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+const CATS=["🏖️ Strand","🏙️ Stadt","🏔️ Natur","🧗 Abenteuer","🏛️ Kultur","✨ Sonstiges"],MON=["Beliebig","Jan","Feb","Mär","Apr","Mai","Jun","Jul","Aug","Sep","Okt","Nov","Dez"];
+const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const opts=a=>a.map((x,i)=>`<option value="${i}">${x}</option>`).join("");
+$("cat").innerHTML=opts(CATS);$("m").innerHTML=opts(MON);$("flt").innerHTML='<option value="-1">Alle Kategorien</option>'+opts(CATS);
+let items=[],sel=null,cur=null,markers={};
+try{items=JSON.parse(localStorage.getItem("bucket")||"[]")}catch(e){}
+function save(){try{localStorage.setItem("bucket",JSON.stringify(items))}catch(e){alert("Speicher voll – bitte weniger oder kleinere Bilder.")}}
+const map=L.map("map",{worldCopyJump:true}).setView([30,10],2);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:18,attribution:"© OpenStreetMap-Mitwirkende"}).addTo(map);
+const tmp=L.marker([0,0],{opacity:.9});
+function setPos(lat,lon){cur={lat,lon};tmp.setLatLng([lat,lon]).addTo(map)}
+async function nom(url){try{return await (await fetch(url,{headers:{"Accept-Language":"de"}})).json()}catch(e){return null}}
+map.on("click",async e=>{
+ setPos(e.latlng.lat,e.latlng.lng);
+ const r=await nom(`https://nominatim.openstreetmap.org/reverse?format=json&zoom=5&lat=${e.latlng.lat}&lon=${e.latlng.lng}`);
+ if(r&&r.address){$("c").value=r.address.country||"";if(!$("t").value)$("t").value=r.address.city||r.address.town||r.address.state||""}
+});
+async function search(){
+ const q=$("q").value.trim();if(!q)return;
+ const r=await nom("https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&q="+encodeURIComponent(q));
+ $("res").innerHTML=r&&r.length?r.map((x,i)=>`<div data-i="${i}">${esc(x.display_name)}</div>`).join(""):'<p class="hint">Nichts gefunden oder keine Verbindung.</p>';
+ $("res").onclick=e=>{const d=e.target.closest("[data-i]");if(!d)return;const x=r[+d.dataset.i];
+  setPos(+x.lat,+x.lon);map.flyTo([+x.lat,+x.lon],9);$("t").value=x.name||q;$("c").value=(x.address||{}).country||"";$("res").innerHTML=""};
+}
+$("go").onclick=search;$("q").onkeydown=e=>{if(e.key=="Enter")search()};
+$("add").onclick=()=>{
+ const t=$("t").value.trim();if(!t)return;
+ const i={id:Date.now(),t,country:$("c").value.trim(),cat:+$("cat").value,budget:parseFloat($("b").value)||0,month:+$("m").value,lat:cur?cur.lat:null,lon:cur?cur.lon:null,note:"",imgs:[],done:false};
+ items.push(i);sel=i.id;["t","c","b","q"].forEach(k=>$(k).value="");cur=null;map.removeLayer(tmp);save();render();
+};
+$("flt").onchange=render;
+function pins(vis){
+ Object.values(markers).forEach(m=>map.removeLayer(m));markers={};
+ vis.forEach(i=>{if(i.lat==null)return;
+  const m=L.circleMarker([i.lat,i.lon],{radius:i.id==sel?11:8,color:"#fff",weight:2,fillColor:i.done?"#0f766e":"#e11d48",fillOpacity:1}).addTo(map).bindTooltip(i.t);
+  m.on("click",()=>{sel=i.id;render()});markers[i.id]=m});
+}
+function render(){
+ const f=+$("flt").value,vis=items.filter(i=>f<0||i.cat==f),open=vis.filter(i=>!i.done).reduce((s,i)=>s+i.budget,0);
+ $("sum").textContent=`${vis.length} Ziele · ${open.toLocaleString("de-DE")} € offen`;
+ $("list").innerHTML=vis.length?vis.map(i=>`<div class="item ${i.done?"done":""} ${i.id==sel?"sel":""}" data-id="${i.id}"><input type="checkbox" data-done="${i.id}" ${i.done?"checked":""}><div class="grow"><b>${CATS[i.cat].slice(0,2)} ${esc(i.t)}</b><span class="sub">${[i.country,i.month?MON[i.month]:"",i.budget?i.budget.toLocaleString("de-DE")+" €":""].filter(Boolean).map(esc).join(" · ")||"–"}</span></div></div>`).join(""):'<p class="hint">Noch keine Ziele – füge dein erstes hinzu.</p>';
+ const i=items.find(x=>x.id==sel);
+ $("detail").innerHTML=i?`<hr style="border:0;border-top:1px solid var(--bd);margin:14px 0"><b>${esc(i.t)}</b>
+ <div class="row"><input id="dc" placeholder="Land" value="${esc(i.country)}"><select id="dk">${opts(CATS)}</select></div>
+ <div class="row"><input id="db" placeholder="Budget €" inputmode="numeric" value="${i.budget||""}"><select id="dm">${opts(MON)}</select></div>
+ <div class="row"><textarea id="note" placeholder="Notizen …">${esc(i.note)}</textarea></div>
+ <div class="imgs">${i.imgs.map((s,k)=>`<img src="${s}" data-k="${k}">`).join("")}</div>
+ <div class="row"><input type="file" id="file" accept="image/*" multiple><button class="ghost" id="del">Löschen</button></div>
+ <p class="hint">Bild antippen, um es zu entfernen.</p>`:"";
+ pins(vis);
+ if(i){
+  $("dk").value=i.cat;$("dm").value=i.month;
+  const up=()=>{i.country=$("dc").value;i.cat=+$("dk").value;i.budget=parseFloat($("db").value)||0;i.month=+$("dm").value;save()};
+  ["dc","db"].forEach(k=>{$(k).oninput=up;$(k).onchange=render});["dk","dm"].forEach(k=>$(k).onchange=()=>{up();render()});
+  $("note").oninput=e=>{i.note=e.target.value;save()};
+  $("del").onclick=()=>{if(confirm("Ziel löschen?")){items=items.filter(x=>x!==i);sel=null;save();render()}};
+  $("file").onchange=async e=>{for(const f of e.target.files)i.imgs.push(await shrink(f));save();render()};
+  document.querySelectorAll(".imgs img").forEach(m=>m.onclick=()=>{i.imgs.splice(+m.dataset.k,1);save();render()});
+ }
+}
+$("list").addEventListener("click",e=>{
+ const c=e.target.closest("[data-done]");
+ if(c){const i=items.find(x=>x.id==c.dataset.done);i.done=c.checked;save();render();return}
+ const it=e.target.closest(".item");if(it){sel=+it.dataset.id;const i=items.find(x=>x.id==sel);render();if(i&&i.lat!=null)map.flyTo([i.lat,i.lon],Math.max(map.getZoom(),6))}
+});
+$("exp").onclick=()=>{
+ const a=document.createElement("a");
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(items)],{type:"application/json"}));
+ a.download="bucketlist-backup-"+new Date().toISOString().slice(0,10)+".json";
+ document.body.appendChild(a);a.click();a.remove();
+};
+$("imp").onclick=()=>$("impf").click();
+$("impf").onchange=async e=>{
+ const f=e.target.files[0];if(!f)return;
+ try{
+  const d=JSON.parse(await f.text());if(!Array.isArray(d))throw 0;
+  const ids=new Set(items.map(x=>x.id));let n=0;
+  d.forEach(x=>{if(x&&x.t&&!ids.has(x.id)){items.push({country:"",cat:5,budget:0,month:0,lat:null,lon:null,note:"",imgs:[],done:false,...x});n++}});
+  save();render();alert(n+" Ziele importiert.");
+ }catch(err){alert("Die Datei konnte nicht gelesen werden.")}
+ e.target.value="";
+};
+function shrink(f){return new Promise(r=>{const im=new Image(),u=URL.createObjectURL(f);im.onload=()=>{const s=Math.min(1,480/Math.max(im.width,im.height)),c=document.createElement("canvas");c.width=im.width*s;c.height=im.height*s;c.getContext("2d").drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(u);r(c.toDataURL("image/jpeg",.7))};im.src=u})}
+render();
+</script></body></html>
